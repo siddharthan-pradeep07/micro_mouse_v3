@@ -1,4 +1,4 @@
-This micro mouse is a competition ready mouse, with the following components
+A competition ready mouse, with the following components.
 
 Components list:
 - Name \\ quantity \\ link
