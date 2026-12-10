@@ -1,27 +1,29 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-constexpr uint8_t MUX_ADDR = 0x70;
-constexpr uint8_t NUM_CHANNELS = 4;
+#define USE_VL53L1X 0   // 0 or one, testing with 0. will edit ones I run it
 
-void scan(bool skipMux) {
-  uint8_t found = 0;
-  for (uint8_t addr = 1; addr < 127; addr++) {
-    if (skipMux && addr == MUX_ADDR) continue;
-    Wire.beginTransmission(addr);
-    if (Wire.endTransmission() == 0) {
-      Serial.printf("0x%02X ", addr);
-      found++;
-    }
-  }
-  if (!found) Serial.print("nothing found");
-  Serial.println();
+#if USE_VL53L1X
+  #include <VL53L1X.h>
+  VL53L1X sensors[4];
+#else
+  #include <VL53L0X.h>
+  VL53L0X sensors[4];
+#endif
+
+constexpr uint8_t MUX_ADDR = 0x70;
+constexpr uint8_t NUM_SENSORS = 4;
+const char* names[NUM_SENSORS] = {"L", "FL", "FR", "R"};
+
+void muxSelect(uint8_t ch) {
+  Wire.beginTransmission(MUX_ADDR);
+  Wire.write(1 << ch);
+  Wire.endTransmission();
 }
 
-void muxSelect(uint8_t mask) {
-  Wire.beginTransmission(MUX_ADDR);
-  Wire.write(mask);
-  Wire.endTransmission();
+void halt(const char* msg, uint8_t i) {
+  Serial.printf("ERROR: %s (sensor %s, channel %u)\n", msg, names[i], i);
+  while (true) delay(1000);
 }
 
 void setup() {
@@ -29,23 +31,40 @@ void setup() {
   uint32_t t = millis();
   while (!Serial && millis() - t < 3000) delay(10);
 
-  Wire.begin();          
-  Wire.setClock(100000); 
+  Wire.begin();
+  Wire.setClock(400000);
+
+  for (uint8_t i = 0; i < NUM_SENSORS; i++) {
+    muxSelect(i);
+    sensors[i].setTimeout(200);
+
+#if USE_VL53L1X
+    if (!sensors[i].init()) halt("init failed", i);
+    sensors[i].setDistanceMode(VL53L1X::Short);
+    sensors[i].setMeasurementTimingBudget(20000);
+    sensors[i].startContinuous(20);
+#else
+    if (!sensors[i].init(true)) halt("init failed", i);
+    sensors[i].setMeasurementTimingBudget(20000);
+    sensors[i].startContinuous();
+#endif
+    Serial.printf("Sensor %s ready on channel %u\n", names[i], i);
+  }
+  Serial.println("Starting readings...\n");
 }
 
 void loop() {
-  Serial.println("\n===== I2C scan =====");
-
-  muxSelect(0x00);  
-  Serial.print("Main bus (expect 0x70): ");
-  scan(false);
-
-  for (uint8_t ch = 0; ch < NUM_CHANNELS; ch++) {
-    muxSelect(1 << ch);
-    Serial.printf("Channel %u (expect 0x29): ", ch);
-    scan(true);
+  for (uint8_t i = 0; i < NUM_SENSORS; i++) {
+    muxSelect(i);
+#if USE_VL53L1X
+    sensors[i].read();
+    uint16_t mm = sensors[i].ranging_data.range_mm;
+#else
+    uint16_t mm = sensors[i].readRangeContinuousMillimeters();
+#endif
+    if (sensors[i].timeoutOccurred()) Serial.printf("%-2s: TIMEOUT  ", names[i]);
+    else                              Serial.printf("%-2s: %4u mm  ", names[i], mm);
   }
-  muxSelect(0x00);
-
-  delay(5000);
+  Serial.println();
+  delay(50);
 }
